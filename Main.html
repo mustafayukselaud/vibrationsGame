@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Galactic Trade - Space & Planet Explorer</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background-color: black;
+    overflow: hidden;
+  }
+  body {
+    background: #000;
+    color: #fff;
+    font-family: "Courier New", monospace;
+  }
+  canvas {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+  }
+  .hud {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    color: white;
+    font-size: 16px;
+    background: rgba(0,0,0,0.7);
+    padding: 15px;
+    border-radius: 10px;
+    font-family: 'Courier New', monospace;
+    z-index: 10;
+  }
+  #crosshair {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%,-50%);
+    pointer-events: none;
+    width: 40px;
+    height: 40px;
+    z-index: 11;
+  }
+  #modeIndicator {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    font-size: 24px;
+    background: rgba(0,0,0,0.7);
+    padding: 10px 20px;
+    border-radius: 10px;
+    z-index: 10;
+    color: #0ff;
+  }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+</head>
+<body>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="modeIndicator">🚀 SPACE MODE</div>
+
+<div id="spaceHUD" class="hud">
+  <div style="font-size:20px;margin-bottom:10px;">🛰️ SPACE FLIGHT</div>
+  <div>WASD: Move | Arrows/QE: Rotate | Space/Shift: Up/Down</div>
+  <div style="color:#fa4;margin-top:5px;">Left Click or X: Fire Laser</div>
+  <div style="margin-top:10px;font-size:18px;color:#4af;">Distance to Planet: <span id="distanceToPlanet">---</span>m</div>
+  <div style="font-size:18px;color:#4af;">Speed: <span id="speedDisplay">0</span> m/s</div>
+  <div style="font-size:18px;color:#fa4;">Fuel: <span id="fuelCollected">0</span></div>
+  <div style="font-size:18px;color:#f80;">Materials: <span id="materialsCollected">0</span></div>
+  <div style="margin-top:10px;color:#8f8;">Press R when close to land on planet</div>
+</div>
+
+<div id="planetHUD" class="hud" style="display:none;">
+  <div style="font-size:20px;margin-bottom:10px;">🏜️ PLANET SURFACE</div>
+  <div>WASD: Move Hover Vehicle | A/D: Turn</div>
+  <div style="color:#fa4;margin-top:5px;">Space: Jump/Boost</div>
+  <div style="margin-top:10px;font-size:18px;color:#4af;">Altitude: <span id="altitude">---</span>m</div>
+  <div style="font-size:18px;color:#4af;">Speed: <span id="planetSpeed">0</span> km/h</div>
+  <div style="font-size:18px;color:#f80;">Resources Found: <span id="resourcesFound">0</span></div>
+  <div style="margin-top:10px;color:#8f8;">Press R to return to space</div>
+</div>
+
+<div id="crosshair">
+  <div style="position:absolute;width:20px;height:2px;background:#0ff;top:50%;left:50%;transform:translate(-50%,-50%);"></div>
+  <div style="position:absolute;width:2px;height:20px;background:#0ff;top:50%;left:50%;transform:translate(-50%,-50%);"></div>
+  <div style="position:absolute;width:40px;height:40px;border:2px solid #0ff;border-radius:50%;opacity:0.3;"></div>
+</div>
+
+<script>
+// === GAME STATE ===
+let gameMode = "space";
+let scene, camera, renderer;
+let keys = {};
+
+// Space mode variables
+let spaceShip, targetPlanet, asteroids = [], fuelCrystals = [];
+let spaceVelocity = new THREE.Vector3(0, 0, 0);
+let exhaustParticles = [];
+let lasers = [];
+let lastFireTime = 0;
+let fuel = 100;
+let materialsCollected = 0;
+
+// Planet mode variables
+let hoverVehicle, planetGround, planetResources = [];
+let gridHelper, pulseLight;
+let planetVelocity = new THREE.Vector3(0, 0, 0);
+let hoverHeight = 2;
+let resourcesFound = 0;
+
+// Setup
+const canvas = document.getElementById("gameCanvas");
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+scene = new THREE.Scene();
+camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x000000);
+
+// === INPUT HANDLING ===
+document.addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
+    e.preventDefault();
+  }
+  if (e.code === "KeyX") {
+    fireLaser();
+  }
+  if (e.code === "KeyR") {
+    if (gameMode === "space") {
+      const distance = spaceShip.position.distanceTo(targetPlanet.position);
+      if (distance < 15) {
+        switchToPlanetMode();
+      } else {
+        showMessage("⚠️ Too far from planet! Get closer!");
+      }
+    } else {
+      switchToSpaceMode();
+    }
+  }
+});
+
+document.addEventListener("keyup", e => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+document.addEventListener("mousedown", e => {
+  if (e.button === 0) {
+    fireLaser();
+  }
+});
+
+// === MODE SWITCHING ===
+function switchToPlanetMode() {
+  gameMode = "planet";
+  document.getElementById("modeIndicator").textContent = "🏜️ PLANET MODE";
+  document.getElementById("spaceHUD").style.display = "none";
+  document.getElementById("planetHUD").style.display = "block";
+  
+  clearScene();
+  initPlanetSurface();
+  
+  showMessage("🌍 Landed on planet surface!");
+}
+
+function switchToSpaceMode() {
+  gameMode = "space";
+  document.getElementById("modeIndicator").textContent = "🚀 SPACE MODE";
+  document.getElementById("spaceHUD").style.display = "block";
+  document.getElementById("planetHUD").style.display = "none";
+  
+  clearScene();
+  
+  scene.background = new THREE.Color(0x000000);
+  scene.fog = null;
+  
+  initSpaceMode();
+  
+  showMessage("🚀 Launching to space!");
+}
+
+function clearScene() {
+  for (let i = scene.children.length - 1; i >= 0; i--) {
+    const obj = scene.children[i];
+    if (obj !== camera) {
+      scene.remove(obj);
+    }
+  }
+  asteroids = [];
+  fuelCrystals = [];
+  exhaustParticles = [];
+  lasers = [];
+  planetResources = [];
+}
+
+// === SPACE MODE ===
+function initSpaceMode() {
+  spaceVelocity.set(0, 0, 0);
+  
+  const shipGroup = new THREE.Group();
+  const shipGeometry = new THREE.BoxGeometry(0.5, 0.3, 1);
+  const shipMaterial = new THREE.MeshBasicMaterial({ color: 0xcccccc, wireframe: true });
+  const shipBody = new THREE.Mesh(shipGeometry, shipMaterial);
+  shipGroup.add(shipBody);
+  
+  const exhaustGeometry = new THREE.BoxGeometry(0.15, 0.15, 0.2);
+  const exhaustMaterial = new THREE.MeshBasicMaterial({ color: 0xff6600 });
+  const exhaustLeft = new THREE.Mesh(exhaustGeometry, exhaustMaterial);
+  exhaustLeft.position.set(-0.2, 0, 0.5);
+  shipGroup.add(exhaustLeft);
+  const exhaustRight = new THREE.Mesh(exhaustGeometry, exhaustMaterial);
+  exhaustRight.position.set(0.2, 0, 0.5);
+  shipGroup.add(exhaustRight);
+  
+  spaceShip = shipGroup;
+  spaceShip.position.set(0, 0, 0);
+  scene.add(spaceShip);
+
+  const planetColors = [0x4a90e2, 0xf5a623, 0x7ed321, 0xd0021b, 0x9013fe];
+  targetPlanet = new THREE.Mesh(
+    new THREE.SphereGeometry(3, 32, 32),
+    new THREE.MeshBasicMaterial({ color: planetColors[Math.floor(Math.random() * planetColors.length)], wireframe: true })
+  );
+  targetPlanet.position.set(0, 0, -120);
+  scene.add(targetPlanet);
+
+  for (let i = 0; i < 500; i++) {
+    const star = new THREE.Mesh(
+      new THREE.SphereGeometry(0.1, 4, 4),
+      new THREE.MeshBasicMaterial({ color: 0xffffff })
+    );
+    star.position.set(
+      (Math.random() - 0.5) * 400,
+      (Math.random() - 0.5) * 400,
+      (Math.random() - 0.5) * 400
+    );
+    scene.add(star);
+  }
+
+  for (let i = 0; i < 35; i++) {
+    const asteroid = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.5 + Math.random() * 2),
+      new THREE.MeshBasicMaterial({ color: 0x8b4513, wireframe: true })
+    );
+    asteroid.position.set(
+      (Math.random() - 0.5) * 100,
+      (Math.random() - 0.5) * 50,
+      -Math.random() * 110 - 10
+    );
+    asteroid.userData.rotationSpeed = {
+      x: (Math.random() - 0.5) * 0.02,
+      y: (Math.random() - 0.5) * 0.02,
+      z: (Math.random() - 0.5) * 0.02
+    };
+    asteroid.userData.health = 3;
+    scene.add(asteroid);
+    asteroids.push(asteroid);
+  }
+
+  for (let i = 0; i < 20; i++) {
+    const crystal = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.4),
+      new THREE.MeshBasicMaterial({ color: 0x00ff00 })
+    );
+    crystal.position.set(
+      (Math.random() - 0.5) * 90,
+      (Math.random() - 0.5) * 40,
+      -Math.random() * 110 - 10
+    );
+    crystal.userData.collected = false;
+    scene.add(crystal);
+    fuelCrystals.push(crystal);
+  }
+
+  const ambient = new THREE.AmbientLight(0xffffff, 0.8);
+  scene.add(ambient);
+
+  camera.position.set(0, 1.5, 4);
+}
+
+function updateSpaceMode() {
+  const maxSpeed = 0.5;
+  const acceleration = 0.008;
+  const deceleration = 0.95;
+  const rotationSpeed = 0.02;
+
+  let forward = new THREE.Vector3();
+  spaceShip.getWorldDirection(forward);
+  let right = new THREE.Vector3();
+  right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+  
+  let targetVelocity = new THREE.Vector3(0, 0, 0);
+  let isThrusting = false;
+
+  if (keys["w"]) {
+    targetVelocity.addScaledVector(forward, -maxSpeed);
+    isThrusting = true;
+  }
+  if (keys["s"]) {
+    targetVelocity.addScaledVector(forward, maxSpeed);
+    isThrusting = true;
+  }
+  if (keys["a"]) {
+    targetVelocity.addScaledVector(right, -maxSpeed);
+    isThrusting = true;
+  }
+  if (keys["d"]) {
+    targetVelocity.addScaledVector(right, maxSpeed);
+    isThrusting = true;
+  }
+  if (keys[" "]) {
+    targetVelocity.y += maxSpeed;
+    isThrusting = true;
+  }
+  if (keys["shift"]) {
+    targetVelocity.y -= maxSpeed;
+    isThrusting = true;
+  }
+
+  spaceVelocity.lerp(targetVelocity, acceleration);
+  if (!isThrusting) {
+    spaceVelocity.multiplyScalar(deceleration);
+  }
+  spaceShip.position.add(spaceVelocity);
+
+  if (isThrusting && Math.random() > 0.3) {
+    createExhaustParticle();
+  }
+  updateExhaustParticles();
+
+  if (keys["arrowleft"] || keys["q"]) {
+    spaceShip.rotation.y += rotationSpeed;
+  }
+  if (keys["arrowright"] || keys["e"]) {
+    spaceShip.rotation.y -= rotationSpeed;
+  }
+  if (keys["arrowup"]) {
+    spaceShip.rotation.x -= rotationSpeed;
+  }
+  if (keys["arrowdown"]) {
+    spaceShip.rotation.x += rotationSpeed;
+  }
+
+  const speed = Math.round(spaceVelocity.length() * 100);
+  document.getElementById("speedDisplay").textContent = speed;
+
+  updateLasers();
+
+  asteroids.forEach(asteroid => {
+    const distance = spaceShip.position.distanceTo(asteroid.position);
+    if (distance < 1.5) {
+      const pushDirection = spaceShip.position.clone().sub(asteroid.position).normalize();
+      spaceShip.position.addScaledVector(pushDirection, 0.5);
+      spaceVelocity.multiplyScalar(0.7);
+    }
+    asteroid.rotation.x += asteroid.userData.rotationSpeed.x;
+    asteroid.rotation.y += asteroid.userData.rotationSpeed.y;
+    asteroid.rotation.z += asteroid.userData.rotationSpeed.z;
+  });
+
+  fuelCrystals.forEach(crystal => {
+    if (!crystal.userData.collected) {
+      const distance = spaceShip.position.distanceTo(crystal.position);
+      if (distance < 2) {
+        crystal.userData.collected = true;
+        crystal.visible = false;
+        fuel += 5;
+        document.getElementById("fuelCollected").textContent = fuel;
+      }
+      crystal.rotation.y += 0.05;
+    }
+  });
+
+  const distanceToPlanet = Math.round(spaceShip.position.distanceTo(targetPlanet.position));
+  document.getElementById("distanceToPlanet").textContent = distanceToPlanet;
+
+  const cameraOffset = new THREE.Vector3(0, 1.5, 5);
+  const worldOffset = cameraOffset.applyQuaternion(spaceShip.quaternion);
+  const targetCameraPos = spaceShip.position.clone().add(worldOffset);
+  camera.position.lerp(targetCameraPos, 0.1);
+  camera.lookAt(spaceShip.position);
+}
+
+function createExhaustParticle() {
+  const particle = new THREE.Mesh(
+    new THREE.SphereGeometry(0.08, 4, 4),
+    new THREE.MeshBasicMaterial({ color: 0xff6600, transparent: true, opacity: 1 })
+  );
+  const exhaustOffset = new THREE.Vector3(
+    (Math.random() - 0.5) * 0.3,
+    (Math.random() - 0.5) * 0.2,
+    0.5
+  );
+  exhaustOffset.applyQuaternion(spaceShip.quaternion);
+  particle.position.copy(spaceShip.position).add(exhaustOffset);
+  particle.userData.life = 1.0;
+  particle.userData.velocity = spaceVelocity.clone().multiplyScalar(-0.3);
+  scene.add(particle);
+  exhaustParticles.push(particle);
+}
+
+function updateExhaustParticles() {
+  for (let i = exhaustParticles.length - 1; i >= 0; i--) {
+    const particle = exhaustParticles[i];
+    particle.userData.life -= 0.02;
+    particle.material.opacity = particle.userData.life;
+    particle.position.add(particle.userData.velocity);
+    particle.scale.multiplyScalar(0.95);
+    if (particle.userData.life <= 0) {
+      scene.remove(particle);
+      exhaustParticles.splice(i, 1);
+    }
+  }
+}
+
+// === PLANET MODE ===
+function initPlanetSurface() {
+  planetVelocity.set(0, 0, 0);
+  resourcesFound = 0;
+  planetResources = [];
+
+  // TRON-style dark background
+  scene.background = new THREE.Color(0x000510);
+  scene.fog = new THREE.Fog(0x000510, 50, 150);
+
+  // Cyan wireframe ground
+  const groundSize = 1000;
+  const groundGeometry = new THREE.PlaneGeometry(groundSize, groundSize, 100, 100);
+  const vertices = groundGeometry.attributes.position.array;
+  for (let i = 0; i < vertices.length; i += 3) {
+    const x = vertices[i];
+    const y = vertices[i + 1];
+    vertices[i + 2] = Math.sin(x * 0.03) * Math.cos(y * 0.03) * 0.5;
+  }
+  groundGeometry.computeVertexNormals();
+  
+  const groundMaterial = new THREE.MeshBasicMaterial({
+    color: 0x00ffff,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.6
+  });
+  planetGround = new THREE.Mesh(groundGeometry, groundMaterial);
+  planetGround.rotation.x = -Math.PI / 2;
+  scene.add(planetGround);
+
+  // Grid helper
+  gridHelper = new THREE.GridHelper(200, 50, 0x00ffff, 0x004444);
+  gridHelper.material.opacity = 0.3;
+  gridHelper.material.transparent = true;
+  gridHelper.position.y = 0.1;
+  scene.add(gridHelper);
+
+  // Pulsing light
+  pulseLight = new THREE.PointLight(0x00ffff, 2, 100);
+  pulseLight.position.set(0, 20, 0);
+  scene.add(pulseLight);
+
+  // Improved lighting for hover vehicle visibility
+  const ambient = new THREE.AmbientLight(0x8888ff, 1.0);
+  scene.add(ambient);
+
+  const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+  dirLight.position.set(10, 20, 10);
+  scene.add(dirLight);
+
+  // Subtle reflection glow under the vehicle
+  const vehicleLight = new THREE.PointLight(0xff8844, 1, 15);
+  vehicleLight.position.set(0, 2, 5);
+  scene.add(vehicleLight);
+
+  // Magenta rocks
+  for (let i = 0; i < 15; i++) {
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.5 + Math.random() * 1),
+      new THREE.MeshBasicMaterial({ color: 0xff00ff, wireframe: true })
+    );
+    rock.position.set(
+      (Math.random() - 0.5) * 180,
+      Math.random() * 2,
+      (Math.random() - 0.5) * 180
+    );
+    scene.add(rock);
+  }
+
+  // Green resources
+  for (let i = 0; i < 15; i++) {
+    const resource = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.5),
+      new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true })
+    );
+    resource.position.set(
+      (Math.random() - 0.5) * 180,
+      1,
+      (Math.random() - 0.5) * 180
+    );
+    resource.userData.collected = false;
+    scene.add(resource);
+    planetResources.push(resource);
+  }
+
+  // === STAR WARS-STYLE HOVER VEHICLE ===
+  const vehicleGroup = new THREE.Group();
+
+  // Main body - sleek oval speeder
+  const bodyGeometry = new THREE.CapsuleGeometry(1.2, 2.8, 10, 20);
+  const bodyMaterial = new THREE.MeshStandardMaterial({
+    color: 0xff8844,
+    metalness: 1,
+    roughness: 0.5
+  });
+  const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+  body.rotation.x = Math.PI / 2;
+  vehicleGroup.add(body);
+
+  // Side engines
+  for (let i = -1; i <= 1; i += 2) {
+    const engine = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.25, 0.25, 1.2, 16),
+      new THREE.MeshStandardMaterial({ color: 0xcc5522, metalness: 0.8, roughness: 0.2 })
+    );
+    engine.rotation.z = Math.PI / 2;
+    engine.position.set(i * 0.9, -0.1, 0.3);
+    vehicleGroup.add(engine);
+
+    // Glow at engine ends
+    const glow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.25, 16),
+      new THREE.MeshBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.6 })
+    );
+    glow.position.set(i * 0.9, -0.1, 0.9);
+    glow.rotation.x = -Math.PI / 2;
+    vehicleGroup.add(glow);
+  }
+
+  // Cockpit dome
+  const cockpit = new THREE.Mesh(
+    new THREE.SphereGeometry(0.6, 16, 16, 0, Math.PI * 2, 0, Math.PI / 2),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xaaaaaa,
+      transparent: true,
+      opacity: 0.4,
+      metalness: 0.1,
+      roughness: 0.05,
+      reflectivity: 1.0
+    })
+  );
+  cockpit.position.set(0, 0.7, -0.3);
+  vehicleGroup.add(cockpit);
+
+  // Hover glow light
+  const underGlow = new THREE.PointLight(0x00ffff, 1, 8);
+  underGlow.position.set(0, -0.3, 0);
+  vehicleGroup.add(underGlow);
+
+  hoverVehicle = vehicleGroup;
+  hoverVehicle.position.set(0, hoverHeight, 0);
+  scene.add(hoverVehicle);
+
+  camera.position.set(0, hoverHeight + 2, 5);
+}
+
+function updatePlanetMode() {
+  const maxSpeed = 1;
+  const acceleration = 0.009;
+  const deceleration = 0.97;
+  const turnSpeed = 0.025;
+
+  const savedYRotation = hoverVehicle.rotation.y;
+
+  let forward = new THREE.Vector3();
+  hoverVehicle.getWorldDirection(forward);
+  forward.y = 0;
+  forward.normalize();
+
+  let targetVelocity = new THREE.Vector3(0, 0, 0);
+  let isMoving = false;
+
+  if (keys["w"]) {
+    targetVelocity.addScaledVector(forward, -maxSpeed);
+    isMoving = true;
+  }
+  if (keys["s"]) {
+    targetVelocity.addScaledVector(forward, maxSpeed * 0.5);
+    isMoving = true;
+  }
+  
+  let newYRotation = savedYRotation;
+  if (keys["a"]) {
+    newYRotation += turnSpeed;
+  }
+  if (keys["d"]) {
+    newYRotation -= turnSpeed;
+  }
+
+  planetVelocity.x = planetVelocity.x * deceleration + targetVelocity.x * acceleration;
+  planetVelocity.z = planetVelocity.z * deceleration + targetVelocity.z * acceleration;
+
+  hoverVehicle.position.x += planetVelocity.x;
+  hoverVehicle.position.z += planetVelocity.z;
+
+  if (keys[" "]) {
+    hoverHeight += 0.1;
+  } else if (hoverHeight > 2) {
+    hoverHeight -= 0.02;
+  }
+  hoverHeight = Math.max(2, Math.min(hoverHeight, 5));
+
+  const raycaster = new THREE.Raycaster();
+  raycaster.set(
+    new THREE.Vector3(hoverVehicle.position.x, 50, hoverVehicle.position.z),
+    new THREE.Vector3(0, -1, 0)
+  );
+
+  const intersects = raycaster.intersectObject(planetGround);
+  if (intersects.length > 0) {
+    const terrainHeight = intersects[0].point.y;
+    hoverVehicle.position.y += (terrainHeight + hoverHeight - hoverVehicle.position.y) * 0.1;
+  } else {
+    hoverVehicle.position.y = hoverHeight;
+  }
+
+  if (isMoving) {
+    hoverVehicle.position.y += Math.sin(Date.now() * 0.005) * 0.01;
+  }
+
+  hoverVehicle.rotation.x = 0;
+  hoverVehicle.rotation.y = newYRotation;
+  hoverVehicle.rotation.z = 0;
+
+  const speed = Math.round(Math.sqrt(planetVelocity.x ** 2 + planetVelocity.z ** 2) * 200);
+  document.getElementById("planetSpeed").textContent = speed;
+  document.getElementById("altitude").textContent = hoverHeight.toFixed(1);
+
+  planetResources.forEach(resource => {
+    if (!resource.userData.collected) {
+      const distance = hoverVehicle.position.distanceTo(resource.position);
+      if (distance < 3) {
+        resource.userData.collected = true;
+        resource.visible = false;
+        resourcesFound++;
+        document.getElementById("resourcesFound").textContent = resourcesFound;
+        showMessage("💎 Resource collected!");
+      }
+      resource.rotation.y += 0.05;
+    }
+  });
+
+  const cameraDistance = 8;
+  const cameraHeight = 3;
+
+  const cameraOffset = new THREE.Vector3(0, cameraHeight, cameraDistance);
+  const worldOffset = cameraOffset.applyQuaternion(hoverVehicle.quaternion);
+  const targetCameraPos = hoverVehicle.position.clone().add(worldOffset);
+
+  camera.position.lerp(targetCameraPos, 0.1);
+  camera.lookAt(hoverVehicle.position);
+}
+
+// === WEAPONS ===
+function fireLaser() {
+  const now = Date.now();
+  if (now - lastFireTime < 200) return;
+  lastFireTime = now;
+  
+  const laser = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.05, 0.05, 2, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff0000, emissive: 0xff0000 })
+  );
+  
+  if (gameMode === "space") {
+    let forward = new THREE.Vector3();
+    spaceShip.getWorldDirection(forward);
+    laser.position.copy(spaceShip.position).addScaledVector(forward, -1);
+    laser.quaternion.copy(spaceShip.quaternion);
+    laser.userData.velocity = forward.multiplyScalar(-1);
+  } else {
+    let forward = new THREE.Vector3();
+    hoverVehicle.getWorldDirection(forward);
+    laser.position.copy(hoverVehicle.position).addScaledVector(forward, -2);
+    laser.quaternion.copy(hoverVehicle.quaternion);
+    laser.userData.velocity = forward.multiplyScalar(-1);
+  }
+  
+  laser.rotateX(Math.PI / 2);
+  laser.userData.life = 3.0;
+  scene.add(laser);
+  lasers.push(laser);
+}
+
+function updateLasers() {
+  for (let i = lasers.length - 1; i >= 0; i--) {
+    const laser = lasers[i];
+    laser.position.addScaledVector(laser.userData.velocity, 0.8);
+    laser.userData.life -= 0.016;
+    
+    if (gameMode === "space") {
+      for (let j = asteroids.length - 1; j >= 0; j--) {
+        const asteroid = asteroids[j];
+        const distance = laser.position.distanceTo(asteroid.position);
+        if (distance < 2) {
+          asteroid.userData.health--;
+          scene.remove(laser);
+          lasers.splice(i, 1);
+          
+          if (asteroid.userData.health <= 0) {
+            const material = new THREE.Mesh(
+              new THREE.BoxGeometry(0.3, 0.3, 0.3),
+              new THREE.MeshBasicMaterial({ color: 0xffaa00 })
+            );
+            material.position.copy(asteroid.position);
+            material.userData.collected = false;
+            scene.add(material);
+            fuelCrystals.push(material);
+            
+            scene.remove(asteroid);
+            asteroids.splice(j, 1);
+            materialsCollected++;
+            document.getElementById("materialsCollected").textContent = materialsCollected;
+          }
+          break;
+        }
+      }
+    }
+    
+    if (laser.userData.life <= 0) {
+      scene.remove(laser);
+      lasers.splice(i, 1);
+    }
+  }
+}
+
+// === UTILITY ===
+function showMessage(text) {
+  const hudId = gameMode === "space" ? "spaceHUD" : "planetHUD";
+  const hud = document.getElementById(hudId);
+  const msg = document.createElement("div");
+  msg.textContent = text;
+  msg.style.color = "#0f0";
+  msg.style.marginTop = "10px";
+  msg.style.fontSize = "18px";
+  hud.appendChild(msg);
+  setTimeout(() => {
+    if (hud.contains(msg)) hud.removeChild(msg);
+  }, 2000);
+}
+
+// === MAIN LOOP ===
+function animate() {
+  requestAnimationFrame(animate);
+  
+  // Planet surface dynamic effects
+  if (gameMode === "planet") {
+    const time = Date.now() * 0.001;
+    
+    // Pulsing light movement
+    if (pulseLight) {
+      pulseLight.intensity = 1.5 + Math.sin(time * 2.0) * 0.8;
+      pulseLight.position.set(
+        Math.sin(time * 0.3) * 30,
+        20 + Math.sin(time * 1.5) * 10,
+        Math.cos(time * 0.3) * 30
+      );
+    }
+    
+    // Ground color shift (cyan to purple)
+    if (planetGround && planetGround.material) {
+      const hue = (Math.sin(time * 0.3) + 1) * 0.15 + 0.5;
+      planetGround.material.color.setHSL(hue, 1.0, 0.5);
+    }
+    
+    // Grid opacity pulse
+    if (gridHelper && gridHelper.material) {
+      gridHelper.material.opacity = 0.2 + Math.sin(time * 1.5) * 0.15;
+    }
+  }
+
+  if (gameMode === "space") {
+    updateSpaceMode();
+  } else {
+    updatePlanetMode();
+  }
+  
+  renderer.render(scene, camera);
+}
+
+// === INIT ===
+gameMode = "planet";
+initPlanetSurface();
+animate();
+</script>
+
+</body>
+</html>
